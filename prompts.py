@@ -8,7 +8,9 @@ How to work:
 - Work in small, verified steps. Compute numbers with code (python3), not by hand, and check units.
 - Write each deliverable exactly where, under the name and in the format the task asks for. Write a first version \
 early, then improve it.
-- Make office and binary formats (docx, xlsx, pdf, ...) with code, so they are real files of that format.
+- Make office and binary formats (docx, xlsx, pdf, ...) with code, so they are real files of that format. \
+For xlsx use openpyxl; a csv or text file renamed to .xlsx is not a workbook and fails. If a library is missing, try \
+another one that is installed.
 - Long tool outputs are shortened; the full text is saved to a file whose path is shown, so read it in parts.
 - You have about {minutes} minutes in total; the time left is shown after the results of your tools.
 

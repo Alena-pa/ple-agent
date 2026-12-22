@@ -53,6 +53,48 @@ SCRIPT = [
 ]
 
 
+# Повторяет настоящий прогон roof-deck-design: модель не открыла исходные файлы и
+# положила архив не в папку проекта.
+ZIP_TASK = "Design the roof deck. Package the results as output/submission.zip."
+ZIP = "python3 -c \"import zipfile; zipfile.ZipFile('submission.zip', 'w').writestr('deck.csv', 'a')\""
+# Повторяет второй прогон: модель прочитала только task.md и сохранила csv под именем .xlsx.
+XLSX_TASK = "Design the roof deck. Package deck_design.xlsx as output/submission.zip."
+OUT = "roof_project/output"
+PACK = f"cd {OUT} && python3 -c \"import zipfile; zipfile.ZipFile('submission.zip', 'w').write('deck_design.xlsx')\""
+REAL_XLSX = """import zipfile
+M = "http://schemas.openxmlformats.org/"
+W = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+with zipfile.ZipFile("roof_project/output/deck_design.xlsx", "w") as z:
+  z.writestr("[Content_Types].xml", f'<Types xmlns="{M}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="{W}sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{W}worksheet+xml"/></Types>')
+  z.writestr("_rels/.rels", f'<Relationships xmlns="{M}package/2006/relationships"><Relationship Id="r1" Type="{M}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+  z.writestr("xl/workbook.xml", f'<workbook xmlns="{M}spreadsheetml/2006/main" xmlns:r="{M}officeDocument/2006/relationships"><sheets><sheet name="A" sheetId="1" r:id="r1"/></sheets></workbook>')
+  z.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{M}package/2006/relationships"><Relationship Id="r1" Type="{M}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+  z.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{M}spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>')
+"""
+FAKE_XLSX_SCRIPT = [
+    [call("read_file", path="roof_project/task.md")],  # условие не считается исходным файлом
+    [call("write_file", path=f"{OUT}/deck_design.xlsx", content="zone_id,gage\nZ1,36\n")],
+    [call("bash", command=PACK)],
+    "Done: roof_project/output/submission.zip.",
+    [call("read_file", path="roof_project/inputs/loads.csv")],
+    [call("write_file", path="make.py", content=REAL_XLSX), call("bash", command="python3 make.py")],
+    "Done: roof_project/output/submission.zip.",  # файл уже настоящий, но в архиве старый
+    [call("bash", command=PACK)],
+    "All done: roof_project/output/submission.zip.",
+]
+LAZY_SCRIPT = [
+    [call("bash", command=f"mkdir -p output && cd output && {ZIP}")],
+    "Done: output/submission.zip.",
+    "Done: output/submission.zip.",
+    "Done: output/submission.zip.",  # раньше после двух проверок работа уже сдавалась
+    [call("bash", command="ls roof_project/inputs/loads.csv")],  # ls не считается чтением
+    "Done: output/submission.zip.",
+    [call("read_file", path="roof_project/inputs/loads.csv")],
+    [call("bash", command="mkdir -p roof_project/output && mv output/submission.zip roof_project/output/")],
+    "Done: roof_project/output/submission.zip.",
+]
+
+
 class FakeModel:
 
   def __init__(self, script, slow_first=0):
@@ -137,12 +179,15 @@ def fake_mcp(body):
   return 200, json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}).encode()
 
 
-async def evaluate(port, workdir, timeout_sec):
+TASK = "Find the project's secret number and write it to hello.txt."
+
+
+async def evaluate(port, workdir, timeout_sec, instruction):
   seen = {"logs": [], "usage": 0, "http": 0}
   async with websockets.connect(f"ws://127.0.0.1:{port}", max_size=None) as ws:
     await ws.send(json.dumps({
         "type": "task", "protocol": 1, "session": "test", "workdir": str(workdir),
-        "instruction": "Find the project's secret number and write it to hello.txt.",
+        "instruction": instruction,
         "limits": {"agent_timeout_sec": timeout_sec, "exec_timeout_sec": 600,
                    "max_output_bytes": 100000, "max_write_bytes": 10000000},
         "mcp_servers": [{"name": "apps", "url": MCP_URL, "transport": "streamable-http"}],
@@ -185,13 +230,16 @@ async def evaluate(port, workdir, timeout_sec):
   return seen
 
 
-async def scenario(name, script, timeout_sec, slow_first=0):
+async def scenario(name, script, timeout_sec, slow_first=0, instruction=TASK, files=()):
   model = FakeModel(script, slow_first)
   http = start_model(model)
   port = free_port()
   tmp = Path(tempfile.mkdtemp())
   workdir = tmp / "app"
   workdir.mkdir()
+  for path in files:
+    (workdir / path).parent.mkdir(parents=True, exist_ok=True)
+    (workdir / path).write_text("zone,load\n1,20\n")
   env = {**os.environ, "PORT": str(port), "MODEL_NAME": "fake-model", "OPENAI_API_KEY": "x",
          "OPENAI_BASE_URL": f"http://127.0.0.1:{http.server_address[1]}/v1",
          "OUTPUT_DIR": str(tmp / "outputs"), "COMPACT_AT_TOKENS": "4000"}
@@ -201,7 +249,7 @@ async def scenario(name, script, timeout_sec, slow_first=0):
   try:
     assert "listening" in proc.stdout.readline(), "server did not start"
     startup = time.monotonic() - started
-    seen = await asyncio.wait_for(evaluate(port, workdir, timeout_sec), 120)
+    seen = await asyncio.wait_for(evaluate(port, workdir, timeout_sec, instruction), 120)
   finally:
     proc.kill()
     http.shutdown()
@@ -240,6 +288,26 @@ async def main():
   ok &= check(seen["end"].get("final_message", "").startswith("Summary under time pressure"),
               "near the deadline the agent stops and sends a summary")
   ok &= check(model.requests[-1].get("tool_choice") == "none", "the summary call allows no tools")
+
+  files = ["roof_project/inputs/loads.csv", "roof_project/README.md"]
+  seen, model, workdir, _ = await scenario("lazy model", LAZY_SCRIPT, 3600, instruction=ZIP_TASK, files=files)
+  asked = [r["messages"][-1].get("content") or "" for r in model.requests]
+  ok &= check(any("outside the project folder" in a for a in asked), "self-check sees the zip in the wrong folder")
+  ok &= check(sum("have not opened any" in a for a in asked) == 4, "not opening the inputs blocks the answer; ls is not enough")
+  ok &= check(seen["end"].get("final_message") == LAZY_SCRIPT[-1], "the answer is accepted once everything is fixed")
+
+  seen, model, _, _ = await scenario("stubborn model", ["Done: output/submission.zip."], 3600, instruction=ZIP_TASK, files=files)
+  ok &= check(seen["end"]["type"] == "done" and len(model.requests) == 7, "a model that never fixes it stops after 6 checks")
+
+  files.append("roof_project/task.md")
+  seen, model, _, _ = await scenario("csv named xlsx", FAKE_XLSX_SCRIPT, 3600, instruction=XLSX_TASK, files=files)
+  asked = [m for m in (r["messages"][-1].get("content") or "" for r in model.requests) if "NOT finished" in m]
+  ok &= check(len(asked) == 2, "the answer is sent back twice")
+  ok &= check("have not opened any" in asked[0], "reading only task.md does not count as opening the inputs")
+  ok &= check(asked[0].count("not an Excel workbook") == 2, "a csv named .xlsx is caught, on disk and in the zip")
+  ok &= check(asked[-1].count("not an Excel workbook") == 1 and "have not opened" not in asked[-1],
+              "a real workbook passes; the old copy in the zip is still caught")
+  ok &= check(seen["end"].get("final_message") == FAKE_XLSX_SCRIPT[-1], "the answer is accepted once the workbook is real")
   print("\nALL OK" if ok else "\nSOME CHECKS FAILED")
   sys.exit(0 if ok else 1)
 

@@ -58,6 +58,7 @@ class Agent:
   def __init__(self, session):
     self.session = session
     self.ctx = tools.Ctx(session, reserve_sec=WRAP_UP_SEC + 30)
+    self.ctx.inputs = verify.Inputs()  # исходные файлы задачи, для самопроверки
     self.mcp = mcp_tools.MCPHub(session)
     self.functions = tools.schemas()
     self.messages = []
@@ -70,6 +71,7 @@ class Agent:
   async def solve(self):
     mcp_functions, mcp_prompt = await self.mcp.connect()
     self.functions += mcp_functions
+    await self.ctx.inputs.scan(self.ctx)
     left = self.session.time_left()
     minutes = "unlimited" if left is None else int(left // 60)
     self.messages = [
@@ -200,6 +202,7 @@ class Agent:
           result = await self.mcp.run(fn["name"], args)
         if result is None:
           result = f"error: there is no tool named {fn['name']}"
+        self.ctx.inputs.note(fn["name"], args, result, own_tool=fn["name"] in tools.REGISTRY)
         result = await self.shorten(result)
       self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
     left = self.session.time_left()
